@@ -80,4 +80,9 @@ public class TestStringUtil {
     assertTrue(masked.contains(StringUtil.mask(secret, mask)));
   }
 
+
+  @org.junit.jupiter.api.Test
+  public void deliberatelyFailing() {
+    org.junit.jupiter.api.Assertions.fail("Deliberate failure to test the CI");
+  }
 }

@@ -24,6 +24,8 @@ import java.util.regex.Pattern;
  */
 public class StringUtil {
 
+  // temporary comment to test a CI workflow, not for merging
+
   /**
    * Returns a copy of <code>s</code> (right padded) with trailing
    * spaces so that it's length is <code>length</code>.

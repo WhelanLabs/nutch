@@ -17,8 +17,11 @@
 package org.apache.nutch.protocol.httpclient;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.lang.invoke.MethodHandles;
+import java.net.BindException;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
@@ -30,12 +33,13 @@ import java.util.TreeMap;
 import org.apache.commons.codec.binary.Base64;
 import org.apache.nutch.protocol.AbstractHttpProtocolPluginTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
  * Test cases for protocol-httpclient. See also
- * src/test/conf/httpclient-auth-test.xml
+ * src/test/conf/httpclient-auth-test.xml which refers to the ports used here.
  */
 public class TestProtocolHttpClient extends AbstractHttpProtocolPluginTest {
 
@@ -55,7 +59,7 @@ public class TestProtocolHttpClient extends AbstractHttpProtocolPluginTest {
    */
   @Test
   public void testCookies() throws Exception {
-    int port = 47500;
+    int port = 27500;
     String responseSetCookies = responseHeader //
         + "Set-Cookie: var1=val1\r\n" //
         + "Set-Cookie: var2=val2\r\n" //
@@ -99,7 +103,7 @@ public class TestProtocolHttpClient extends AbstractHttpProtocolPluginTest {
    */
   @Test
   public void testNoPreemptiveAuth() throws Exception {
-    int port = 47500;
+    int port = 27500;
     String response = responseHeader //
         + "Content-Type: text/html\r\n\r\n" //
         + "<html>\n" //
@@ -258,10 +262,10 @@ public class TestProtocolHttpClient extends AbstractHttpProtocolPluginTest {
    */
   @Test
   public void testDefaultCredentials() throws Exception {
-    // the behavior when connecting to port 47502
+    // the behavior when connecting to port 27502
     // is not configured in httpclient-auth-test.xml
     // which means that authentication is requested first
-    int port = 47502;
+    int port = 27502;
     launchServer(port, TestProtocolHttpClient::authenticationResponder, null);
     fetchPage(port, "/basic.jsp", 200, "text/html");
   }
@@ -274,7 +278,7 @@ public class TestProtocolHttpClient extends AbstractHttpProtocolPluginTest {
    */
   @Test
   public void testBasicAuth() throws Exception {
-    int port = 47500;
+    int port = 27500;
     launchServer(port, TestProtocolHttpClient::authenticationResponder, null);
     fetchPage(port, "/basic.jsp", 200, "text/html");
     fetchPage(port, "/basic.jsp?case=1", 200, "text/html");
@@ -291,7 +295,7 @@ public class TestProtocolHttpClient extends AbstractHttpProtocolPluginTest {
    */
   @Test
   public void testOtherRealmsNoAuth() throws Exception {
-    int port = 47501;
+    int port = 27501;
     launchServer(port, TestProtocolHttpClient::authenticationResponder, null);
     fetchPage(port, "/basic.jsp", 200, "text/html");
     fetchPage(port, "/basic.jsp?case=1", 401, "text/html");
@@ -306,7 +310,7 @@ public class TestProtocolHttpClient extends AbstractHttpProtocolPluginTest {
    */
   @Test
   public void testDigestAuth() throws Exception {
-    int port = 47500;
+    int port = 27500;
     launchServer(port, TestProtocolHttpClient::authenticationResponder, null);
     fetchPage(port, "/digest.jsp", 200, "text/html");
   }
@@ -319,9 +323,23 @@ public class TestProtocolHttpClient extends AbstractHttpProtocolPluginTest {
    */
   @Test
   public void testNtlmAuth() throws Exception {
-    int port = 47501;
+    int port = 27501;
     launchServer(port, TestProtocolHttpClient::authenticationResponder, null);
     fetchPage(port, "/ntlm.jsp", 200, "text/html");
+  }
+
+  /**
+   * Tests that a port already in use makes the test fail instead of waiting
+   * forever for the test server.
+   */
+  @Test
+  @Timeout(10)
+  void testPortInUse() throws Exception {
+    try (ServerSocket other = new ServerSocket(0)) {
+      int port = other.getLocalPort();
+      assertThrows(BindException.class, () -> launchServer(port,
+          TestProtocolHttpClient::authenticationResponder, null));
+    }
   }
 
 }

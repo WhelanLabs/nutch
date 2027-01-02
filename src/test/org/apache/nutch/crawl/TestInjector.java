@@ -17,19 +17,26 @@
 package org.apache.nutch.crawl;
 
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.FSDataOutputStream;
+import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.io.SequenceFile;
 import org.apache.hadoop.io.SequenceFile.Reader.Option;
 import org.apache.hadoop.io.Text;
+import org.apache.nutch.util.FaultyFileSystem;
+import org.apache.nutch.util.FaultyFileSystem.Fault;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -135,6 +142,123 @@ public class TestInjector {
             records.get(url).getMetaData().get(writableKey));
       }
     }
+  }
+
+  /**
+   * The lock file must be removed after a successful injection.
+   */
+  @Test
+  public void testLockRemovedOnSuccess() throws Exception {
+    CrawlDBTestUtil.generateSeedList(fs, urlPath,
+        List.of("http://zzz.com/1.html"));
+    new Injector(conf).inject(crawldbPath, urlPath);
+    assertFalse(fs.exists(new Path(crawldbPath, CrawlDb.LOCK_NAME)),
+        "Lock file should be removed after a successful injection");
+  }
+
+  /**
+   * The lock file must be removed if the injector job fails (here: because of
+   * an invalid CrawlDb input file), so that the CrawlDb is not left locked.
+   */
+  @Test
+  public void testLockRemovedIfJobFails() throws Exception {
+    CrawlDBTestUtil.generateSeedList(fs, urlPath,
+        List.of("http://zzz.com/1.html"));
+    // a file in current/ which is not a SequenceFile makes the job fail
+    Path current = new Path(crawldbPath, CrawlDb.CURRENT_NAME);
+    try (FSDataOutputStream out = fs.create(new Path(current, "invalid"))) {
+      out.write("not a SequenceFile".getBytes(StandardCharsets.UTF_8));
+    }
+    Injector injector = new Injector(conf);
+    assertThrows(Exception.class, () -> injector.inject(crawldbPath, urlPath),
+        "Injector should fail if the job fails");
+    assertFalse(fs.exists(new Path(crawldbPath, CrawlDb.LOCK_NAME)),
+        "Lock file should be removed if the injector job fails");
+  }
+
+  /**
+   * The lock file must also be removed if the job fails with an unchecked
+   * exception (here: because of an invalid staging directory).
+   */
+  @Test
+  public void testLockRemovedOnUncheckedException() throws Exception {
+    CrawlDBTestUtil.generateSeedList(fs, urlPath,
+        List.of("http://zzz.com/1.html"));
+    conf.set("mapreduce.jobtracker.staging.root.dir", ":");
+    Injector injector = new Injector(conf);
+    assertThrows(IllegalArgumentException.class,
+        () -> injector.inject(crawldbPath, urlPath),
+        "Injector should fail if the job cannot be submitted");
+    assertFalse(fs.exists(new Path(crawldbPath, CrawlDb.LOCK_NAME)),
+        "Lock file should be removed if the injector job fails");
+  }
+
+  /**
+   * NUTCH-3080: if the CrawlDb installation fails after the injector job
+   * succeeded, the CrawlDb may be incomplete or damaged. The lock file and the
+   * new (temporary) CrawlDb must be kept to allow for a manual cleanup.
+   */
+  @Test
+  public void testLockKeptIfInstallFails() throws Exception {
+    CrawlDBTestUtil.generateSeedList(fs, urlPath,
+        List.of("http://zzz.com/1.html"));
+    // The installation renames the backup old/ to old.old/: a regular file
+    // old.old makes the rename and thus the installation fail.
+    fs.mkdirs(new Path(crawldbPath, "old"));
+    fs.createNewFile(new Path(crawldbPath, "old.old"));
+    Injector injector = new Injector(conf);
+    assertThrows(IOException.class, () -> injector.inject(crawldbPath, urlPath),
+        "Injector should fail if the CrawlDb cannot be installed");
+    assertTrue(fs.exists(new Path(crawldbPath, CrawlDb.LOCK_NAME)),
+        "Lock file should be kept if the CrawlDb installation failed");
+    FileStatus[] tempCrawlDbs = fs
+        .globStatus(new Path(crawldbPath, "crawldb-*"));
+    assertEquals(1, tempCrawlDbs.length,
+        "Job output should be kept if the CrawlDb installation failed");
+  }
+
+  /**
+   * NUTCH-3264: if the new CrawlDb cannot be moved to current/, the file system
+   * may return false instead of throwing an exception. The injection must not
+   * be reported as successful then, and nothing may be deleted.
+   */
+  @Test
+  public void testFailIfCrawlDbNotRenamed() throws Exception {
+    CrawlDBTestUtil.generateSeedList(fs, urlPath,
+        List.of("http://zzz.com/1.html"));
+    conf.setBoolean("db.preserve.backup", false);
+    new Injector(conf).inject(crawldbPath, urlPath);
+    Injector injector = new Injector(FaultyFileSystem.configure(conf,
+        Fault.RENAME_RETURNS_FALSE, "/current$"));
+    assertThrows(IOException.class, () -> injector.inject(crawldbPath, urlPath),
+        "Injector should fail if the CrawlDb cannot be installed");
+    assertTrue(fs.exists(new Path(crawldbPath, CrawlDb.LOCK_NAME)),
+        "Lock file should be kept if the CrawlDb installation failed");
+    assertTrue(fs.exists(new Path(crawldbPath, "old/part-r-00000")),
+        "Former CrawlDb should be kept if the CrawlDb installation failed");
+    assertEquals(1,
+        fs.globStatus(new Path(crawldbPath, "crawldb-*/part-r-00000")).length,
+        "Job output should be kept if the CrawlDb installation failed");
+  }
+
+  /**
+   * NUTCH-3080: a failed installation may leave a locked CrawlDb without
+   * current/. The next injection must not create an empty one: restoring the
+   * backup with <code>mv old current</code> would then move it into current/.
+   */
+  @Test
+  public void testCurrentNotCreatedIfLocked() throws Exception {
+    CrawlDBTestUtil.generateSeedList(fs, urlPath,
+        List.of("http://zzz.com/1.html"));
+    fs.mkdirs(new Path(crawldbPath, "old"));
+    fs.createNewFile(new Path(crawldbPath, CrawlDb.LOCK_NAME));
+    Injector injector = new Injector(conf);
+    assertThrows(IOException.class, () -> injector.inject(crawldbPath, urlPath),
+        "Injector should fail if the CrawlDb is locked");
+    assertFalse(fs.exists(new Path(crawldbPath, CrawlDb.CURRENT_NAME)),
+        "current/ should not be created if the CrawlDb is locked");
+    assertTrue(fs.exists(new Path(crawldbPath, CrawlDb.LOCK_NAME)),
+        "Lock file of another job should be kept");
   }
 
   private List<String> readCrawldb() throws IOException {
